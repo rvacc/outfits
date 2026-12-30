@@ -1,0 +1,344 @@
+import * as store from './store.js';
+import { TYPES, outfitKey, pickOutfit, wantedWarmth, needsLayer } from './picker.js';
+import { figureImage, sampleCloset } from './drawings.js';
+import { labelPhoto, pictureOutfit } from './ai.js';
+
+const $ = (id) => document.getElementById(id);
+const PLURAL = { top: 'Tops', bottom: 'Bottoms', dress: 'Dresses', outerwear: 'Coats and jackets', shoes: 'Shoes' };
+const SINGULAR = { top: 'Top', bottom: 'Bottom', dress: 'Dress or jumpsuit', outerwear: 'Coat or jacket', shoes: 'Shoes' };
+const WARMTH = ['Light', 'Medium', 'Warm'], DRESSY = ['Casual', 'Smart', 'Dressy'];
+const TEMPS = { Cold: { high: 3, low: -3, rain: 0 }, Mild: { high: 16, low: 10, rain: 0 }, Hot: { high: 27, low: 18, rain: 0 } };
+
+let items = [], history = [], settings = {}, plan = null, weather = null;
+let view = 'today', busyKey = null, pictureError = '';
+
+// ---------- helpers ----------
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (['value', 'checked', 'disabled', 'multiple', 'hidden'].includes(k)) el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+  return el;
+}
+const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-'); };
+const saveKv = (k, v) => store.put('kv', k, v);
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4000);
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { console.error(e); toast(e.message || 'Something went wrong. Try again.'); } };
+const segment = (names, value, onpick) => h('div', { class: 'seg', role: 'group' }, names.map((n, i) =>
+  h('button', { type: 'button', 'aria-pressed': String(value === i), onclick: () => onpick(i) }, n)));
+
+// ---------- weather ----------
+async function loadWeather() {
+  if (settings.temp) return { ...TEMPS[settings.temp], label: settings.temp + ' day' };
+  if (!settings.place) return { ...TEMPS.Mild, label: null };
+  const saved = await store.get('kv', 'weather');
+  if (saved?.date === today() && saved.place === settings.place.join()) return saved;
+  const [lat, lon] = settings.place;
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=apparent_temperature_max,apparent_temperature_min,precipitation_probability_max&timezone=auto&forecast_days=1`);
+    if (!r.ok) throw new Error(r.status);
+    const d = (await r.json()).daily;
+    const w = { date: today(), place: settings.place.join(), high: Math.round(d.apparent_temperature_max[0]), low: Math.round(d.apparent_temperature_min[0]), rain: d.precipitation_probability_max[0] ?? 0 };
+    w.label = `Feels like ${w.low}° to ${w.high}°C` + (w.rain >= 50 ? `, ${w.rain}% chance of rain or snow` : '');
+    await saveKv('weather', w);
+    return w;
+  } catch {
+    return { ...TEMPS.Mild, label: "Couldn't get the weather, so this assumes a mild day" };
+  }
+}
+const askLocation = guard(async () => {
+  const pos = await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, () => no(new Error("Your phone didn't share its location. Pick the weather in Settings instead.")), { timeout: 15000 }));
+  // Rounded to about 10 km, which is all a forecast needs.
+  settings.place = [pos.coords.latitude, pos.coords.longitude].map((n) => Math.round(n * 10) / 10);
+  settings.temp = null;
+  await saveKv('settings', settings);
+  await refreshDay();
+});
+
+// ---------- today's outfit ----------
+const outfit = () => plan?.ids?.map((id) => items.find((i) => i.id === id)).filter(Boolean) ?? [];
+async function choose() {
+  const picked = pickOutfit({ items: items.filter((i) => !i.check), history, weather, dressiness: settings.dressiness, date: today() });
+  plan = { date: today(), ids: picked?.map((i) => i.id) ?? null, day: dayKind(), worn: false };
+  pictureError = '';
+  await saveKv('plan', plan);
+}
+const dayKind = () => wantedWarmth(weather.high) + '/' + needsLayer(weather);
+async function refreshDay() {
+  weather = await loadWeather();
+  const stale = !plan || plan.date !== today() || !plan.ids || outfit().length !== plan.ids.length || (!plan.worn && plan.day !== dayKind());
+  if (stale) await choose();
+  render();
+  autoPicture();
+}
+const tryAnother = guard(async () => {
+  history.push({ date: today(), ids: plan.ids, status: 'skipped' });
+  await saveKv('history', history);
+  await choose();
+  render();
+});
+const toggleWorn = guard(async () => {
+  if (plan.worn) {
+    const at = history.findLastIndex((x) => x.date === plan.date && x.status === 'worn');
+    if (at >= 0) history.splice(at, 1);
+  } else history.push({ date: plan.date, ids: plan.ids, status: 'worn' });
+  plan.worn = !plan.worn;
+  await saveKv('history', history);
+  await saveKv('plan', plan);
+  render();
+});
+const startOver = guard(async () => {
+  history = history.filter((x) => !(x.date === today() && x.status === 'skipped'));
+  await saveKv('history', history);
+  await choose();
+  render();
+});
+
+// One automatic picture a day, for your own clothes. Others are made when you tap.
+async function autoPicture() {
+  const o = outfit();
+  if (!settings.key || !o.length || o.some((i) => i.sample) || (await store.get('kv', 'autoDate')) === today()) return;
+  await saveKv('autoDate', today());
+  if (!(await store.get('looks', outfitKey(o)))) makePicture();
+}
+async function makePicture() {
+  const o = outfit(), key = outfitKey(o);
+  if (busyKey) return;
+  busyKey = key; pictureError = ''; render();
+  try {
+    const look = await pictureOutfit(settings.key, o);
+    await store.put('looks', key, look);
+    const month = today().slice(0, 7), spend = (await store.get('kv', 'spend')) || {};
+    spend[month] = (spend[month] || 0) + look.cost;
+    await saveKv('spend', spend);
+  } catch (e) {
+    console.error(e);
+    if (outfitKey(outfit()) === key) pictureError = e.message;
+  }
+  busyKey = null;
+  render();
+}
+
+async function todayView() {
+  const o = outfit();
+  const date = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const head = [h('h1', {}, date), weather.label
+    ? h('p', { class: 'soft' }, weather.label)
+    : h('button', { class: 'link', onclick: askLocation }, 'Use my location for the weather')];
+  const mood = segment(DRESSY, settings.dressiness - 1, guard(async (i) => {
+    settings.dressiness = i + 1;
+    await saveKv('settings', settings);
+    if (!plan.worn) await choose();
+    render();
+  }));
+  if (!o.length) {
+    const skipped = history.some((x) => x.date === today() && x.status === 'skipped');
+    return [...head, h('div', { style: 'margin:16px 0' }, mood), h('h2', {}, skipped ? "That's every outfit for today" : 'No outfit yet'),
+      h('p', { class: 'soft', style: 'margin-bottom:16px' }, skipped ? 'Go through them again, or add more clothes.' : 'Add at least a top and a bottom, or a dress.'),
+      h('div', { class: 'row' }, skipped && h('button', { class: 'main', onclick: startOver }, 'Start over'), h('button', { onclick: () => go('closet') }, 'Open closet'))];
+  }
+  const key = outfitKey(o), look = await store.get('looks', key);
+  const over = busyKey === key ? h('span', { class: 'busy', role: 'status' }, 'Creating your picture, about a minute')
+    : look ? null
+    : settings.key && o.some((i) => i.sample) ? h('button', { onclick: () => go('closet') }, 'Add your own clothes')
+    : settings.key ? h('button', { onclick: makePicture, disabled: !!busyKey }, 'Create picture')
+    : h('button', { onclick: () => go('settings') }, 'Set up real pictures');
+  return [...head,
+    h('div', { class: 'look' }, h('img', { src: look?.img || figureImage(o), alt: 'Outfit: ' + o.map((i) => i.name).join(', ') }), over && h('div', { class: 'under' }, over)),
+    pictureError && h('p', { class: 'error', role: 'alert' }, pictureError),
+    h('div', { class: 'row' },
+      h('button', { onclick: tryAnother, disabled: plan.worn }, 'Try another'),
+      h('button', { class: 'main', 'aria-pressed': String(plan.worn), onclick: toggleWorn }, plan.worn ? 'Worn today ✓' : 'Wear this')),
+    h('div', { class: 'pieces' }, o.map(itemButton)), mood];
+}
+
+// ---------- closet ----------
+const itemButton = (i) => h('button', { class: 'item', onclick: () => editItem(i) }, h('img', { src: i.img, alt: '' }), i.name);
+
+async function shrink(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error(`Couldn't open ${file.name}. Try a JPEG or PNG.`); }
+  const k = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+  const c = h('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
+async function removeSamples() {
+  const gone = items.filter((i) => i.sample).map((i) => i.id);
+  if (!gone.length) return;
+  for (const id of gone) await store.del('items', id);
+  items = items.filter((i) => !i.sample);
+  history = history.filter((x) => !x.ids.some((id) => gone.includes(id)));
+  await saveKv('history', history);
+}
+
+let adding = '';
+async function addPhotos(files) {
+  let failed = 0, unlabelled = 0, lastError = '';
+  for (const [n, file] of files.entries()) {
+    adding = `Adding ${n + 1} of ${files.length}`;
+    render();
+    try {
+      const img = await shrink(file);
+      let labels = { type: 'top', name: 'New item', color: '#888888', neutral: true, pattern: false, warmth: 2, dressiness: 1 };
+      let check = true;
+      if (settings.key) try { labels = await labelPhoto(settings.key, img); check = false; } catch (e) { lastError = e.message; }
+      if (check) unlabelled++;
+      const item = { ...labels, id: crypto.randomUUID(), img, check };
+      await store.put('items', item.id, item);
+      await removeSamples();
+      items.push(item);
+    } catch (e) { console.error(e); failed++; lastError = e.message; }
+  }
+  adding = '';
+  await refreshDay();
+  const ok = files.length - failed;
+  toast([ok && `Added ${ok} ${ok === 1 ? 'item' : 'items'}.`, unlabelled && `${unlabelled} still need labels: tap to fill in.`, failed && `${failed} failed.`, lastError].filter(Boolean).join(' '));
+}
+
+function closetView() {
+  const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => { const f = [...e.target.files]; if (f.length) guard(addPhotos)(f); } });
+  const check = items.filter((i) => i.check);
+  return [
+    h('div', { class: 'row head' }, h('h1', {}, 'Closet'), h('button', { class: 'main', disabled: !!adding, onclick: () => picker.click() }, adding || 'Add photos')), picker,
+    items.some((i) => i.sample) && h('p', { class: 'soft' }, 'These are sample clothes. They disappear when you add your first photo.'),
+    !items.length && h('p', { class: 'soft' }, 'Add one photo per item of clothing.'),
+    check.length > 0 && [h('h2', {}, 'Needs labels'), h('div', { class: 'grid' }, check.map(itemButton))],
+    TYPES.map((t) => {
+      const list = items.filter((i) => i.type === t && !i.check);
+      return list.length > 0 && [h('h2', {}, PLURAL[t]), h('div', { class: 'grid' }, list.map(itemButton))];
+    }).flat(),
+  ].flat();
+}
+
+function editItem(item) {
+  const d = $('dialog'), draft = { ...item };
+  const levels = (names, field) => {
+    const box = h('div', { style: 'margin-top:6px' });
+    const draw = () => box.replaceChildren(segment(names, draft[field] - 1, (i) => { draft[field] = i + 1; draw(); }));
+    draw();
+    return box;
+  };
+  const check = (label, field) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft[field], onchange: (e) => { draft[field] = e.target.checked; } }), label);
+  const save = guard(async () => {
+    draft.name = draft.name.trim() || 'Unnamed item';
+    draft.check = false;
+    await store.put('items', draft.id, draft);
+    items = items.map((i) => (i.id === draft.id ? draft : i));
+    d.close();
+    if (!plan.worn && draft.type !== item.type) plan = null;
+    await refreshDay();
+  });
+  const remove = guard(async () => {
+    if (!confirm(`Remove ${item.name} from your closet?`)) return;
+    await store.del('items', item.id);
+    items = items.filter((i) => i.id !== item.id);
+    d.close();
+    await refreshDay();
+  });
+  d.replaceChildren(
+    h('img', { class: 'photo', src: item.img, alt: item.name }),
+    h('label', { class: 'field' }, 'Name', h('input', { value: draft.name, oninput: (e) => { draft.name = e.target.value; } })),
+    h('label', { class: 'field' }, 'Type', h('select', { onchange: (e) => { draft.type = e.target.value; } }, TYPES.map((t) => { const o = h('option', { value: t }, SINGULAR[t]); o.selected = t === draft.type; return o; }))),
+    h('div', { class: 'field' }, h('strong', { class: 'soft' }, 'Warmth'), levels(WARMTH, 'warmth')),
+    h('div', { class: 'field', style: 'margin-top:12px' }, h('strong', { class: 'soft' }, 'Dressiness'), levels(DRESSY, 'dressiness')),
+    h('label', { class: 'field' }, 'Main colour', h('input', { type: 'color', value: draft.color, oninput: (e) => { draft.color = e.target.value; } })),
+    check('Goes with any colour', 'neutral'), check('Has a print or pattern', 'pattern'),
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { onclick: () => d.close() }, 'Cancel'), h('button', { class: 'main', onclick: save }, 'Save')),
+    h('button', { class: 'link bad', onclick: remove }, 'Remove from closet'));
+  d.showModal();
+}
+
+// ---------- settings ----------
+async function settingsView() {
+  const spend = (await store.get('kv', 'spend'))?.[today().slice(0, 7)] || 0;
+  const keyBox = h('input', { type: 'password', autocomplete: 'off', placeholder: settings.key ? 'Saved' : 'Starts with sk-' });
+  const saveKey = guard(async () => {
+    const v = keyBox.value.trim();
+    if (!v) return toast('Paste your key first.');
+    settings.key = v;
+    await saveKv('settings', settings);
+    render(); toast('Key saved on this device.');
+  });
+  const dropKey = guard(async () => { delete settings.key; await saveKv('settings', settings); render(); toast('Key removed.'); });
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: (e) => e.target.files[0] && restore(e.target.files[0]) });
+  const temps = ['Local', ...Object.keys(TEMPS)];
+  return [h('h1', {}, 'Settings'),
+    h('h2', {}, 'OpenAI key'),
+    h('p', { class: 'soft' }, 'Used to label your photos and create outfit pictures. It stays on this device and is only sent to OpenAI.'),
+    h('label', { class: 'field' }, 'Key', keyBox),
+    h('div', { class: 'row' }, h('button', { class: 'main', onclick: saveKey }, 'Save key'), settings.key && h('button', { onclick: dropKey }, 'Remove key')),
+    h('p', { class: 'soft', style: 'margin-top:10px' }, `Pictures this month: about $${spend.toFixed(2)} US. The first outfit each day gets a picture automatically.`),
+    h('h2', {}, 'Weather'),
+    segment(temps, settings.temp ? temps.indexOf(settings.temp) : settings.place ? 0 : -1, guard(async (i) => {
+      if (i === 0) return askLocation();
+      settings.temp = temps[i];
+      await saveKv('settings', settings);
+      await refreshDay();
+    })),
+    h('h2', {}, 'Backup'),
+    h('p', { class: 'soft', style: 'margin-bottom:10px' }, 'Your closet lives only on this device. Save a copy to keep it safe or move it. Your key is left out.'),
+    h('div', { class: 'row' }, h('button', { onclick: backup }, 'Save a copy'), h('button', { onclick: () => file.click() }, 'Load a copy')), file];
+}
+const backup = guard(async () => {
+  const blob = new Blob([JSON.stringify({ app: 'outfits', items: items.filter((i) => !i.sample), history })], { type: 'application/json' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: `outfits-${today()}.json` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+});
+const restore = guard(async (file) => {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { /* handled below */ }
+  const good = data?.app === 'outfits' && Array.isArray(data.history) && Array.isArray(data.items) &&
+    data.items.every((i) => i.id && TYPES.includes(i.type) && /^data:image\//.test(i.img) && /^#[0-9a-f]{6}$/i.test(i.color));
+  if (!good) throw new Error("That file isn't an Outfits copy.");
+  if (!confirm(`Replace this closet with ${data.items.length} items from the copy?`)) return;
+  for (const i of items) await store.del('items', i.id);
+  for (const i of data.items) await store.put('items', i.id, i);
+  items = data.items; history = data.history; plan = null;
+  await saveKv('history', history);
+  await refreshDay();
+  toast('Closet loaded.');
+});
+
+// ---------- shell ----------
+let drawing = 0;
+async function render() {
+  const turn = ++drawing;
+  const content = await { today: todayView, closet: closetView, settings: settingsView }[view]();
+  if (turn !== drawing) return;
+  $('main').replaceChildren(...content.filter(Boolean));
+  $('nav').replaceChildren(...['today', 'closet', 'settings'].map((v) =>
+    h('button', { 'aria-current': v === view && 'page', onclick: () => go(v) }, v[0].toUpperCase() + v.slice(1))));
+}
+function go(v) { view = v; render(); scrollTo(0, 0); }
+
+async function start() {
+  [items, history, settings, plan] = await Promise.all([store.all('items'), store.get('kv', 'history'), store.get('kv', 'settings'), store.get('kv', 'plan')]);
+  history ||= [];
+  if (!settings) {
+    settings = { dressiness: 1 };
+    items = sampleCloset();
+    for (const i of items) await store.put('items', i.id, i);
+    await saveKv('settings', settings);
+  }
+  navigator.storage?.persist?.();
+  await refreshDay();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && plan?.date !== today()) guard(refreshDay)(); });
+  navigator.serviceWorker?.register('sw.js');
+}
+start().catch((e) => { console.error(e); $('main').textContent = "The app couldn't open its storage. Turn off private browsing and reload."; });

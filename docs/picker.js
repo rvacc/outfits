@@ -40,12 +40,24 @@ const RECENT = { top: 4, dress: 4, bottom: 4, shoes: 0.5, outerwear: 3 };
 export const wantedWarmth = (high) => (high >= 22 ? 1 : high >= 12 ? 2 : 3);
 export const needsLayer = (w) => w.low < 12 || w.high < 15 || w.rain >= 50;
 
+// Whether a styled look suits the day. A layer over a medium or warm top makes it warmer overall.
+export function suitsWeather(look, weather) {
+  const want = wantedWarmth(weather.high);
+  const body = Math.max(...look.filter((i) => i.type === 'top' || i.type === 'dress').map((i) => i.warmth));
+  const layer = look.find((i) => i.type === 'outerwear');
+  const feel = layer ? Math.min(3, Math.max(body, layer.warmth) + (body > 1 ? 1 : 0)) : body;
+  const ok = Math.abs(feel - want) < 2 && look.every((i) => i.type !== 'bottom' || Math.abs(i.warmth - want) < 2) &&
+    (layer || body === 3 || !needsLayer(weather));
+  return ok ? 2 - 2 * Math.abs(feel - want) : null;
+}
+
 /**
+ * looks: styled outfits, [{ids, dressiness}]. These are used first; mixing by rule is the fallback.
  * items: the closet. history: [{date, ids, status: 'worn' | 'skipped'}].
  * weather: {high, low, rain} in °C and %. dressiness: 1 casual, 2 smart, 3 dressy.
  * Returns the best list of items, or null if nothing is left to suggest.
  */
-export function pickOutfit({ items, history, weather, dressiness, date }) {
+export function pickOutfit({ items, looks = [], history, weather, dressiness, date }) {
   const by = Object.fromEntries(TYPES.map((t) => [t, items.filter((i) => i.type === t)]));
   const want = wantedWarmth(weather.high);
 
@@ -75,6 +87,27 @@ export function pickOutfit({ items, history, weather, dressiness, date }) {
     return s;
   };
   const base = new Map(items.map((i) => [i.id, itemScore(i)]));
+
+  const byId = new Map(items.map((i) => [i.id, i]));
+  let styled = null, styledScore = -Infinity;
+  for (const { ids, dressiness: d } of looks) {
+    const look = ids.map((id) => byId.get(id));
+    if (d !== dressiness || look.includes(undefined)) continue;
+    const key = outfitKey(look), fit = suitsWeather(look, weather);
+    if (fit === null || skippedKeys.has(key)) continue;
+    let s = fit + 1.5 * hash01(date + key);
+    for (const i of look) {
+      const ago = lastWorn[i.id];
+      if (ago < 7) s -= RECENT[i.type] * (1 - ago / 7);
+      s -= 1.5 * (skippedPieces[i.id] || 0);
+    }
+    if (wornKeys[key] < 21) s -= 8;
+    const sorted = [...ids].sort();
+    for (let a = 0; a < sorted.length; a++) for (let b = a + 1; b < sorted.length; b++)
+      s += Math.max(-2, Math.min(2, taste[sorted[a] + '|' + sorted[b]] || 0));
+    if (s > styledScore) { styledScore = s; styled = look; }
+  }
+  if (styled) return styled;
 
   const bodies = by.dress.map((d) => [d]);
   for (const t of by.top) for (const b of by.bottom) bodies.push([t, b]);

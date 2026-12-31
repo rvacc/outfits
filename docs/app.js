@@ -9,7 +9,7 @@ const SINGULAR = { top: 'Top', bottom: 'Bottom', dress: 'Dress or jumpsuit', out
 const WARMTH = ['Light', 'Medium', 'Warm'], DRESSY = ['Casual', 'Smart', 'Dressy'];
 const TEMPS = { Cold: { high: 3, low: -3, rain: 0 }, Mild: { high: 16, low: 10, rain: 0 }, Hot: { high: 27, low: 18, rain: 0 } };
 
-let items = [], history = [], settings = {}, plan = null, weather = null;
+let items = [], looks = [], history = [], settings = {}, plan = null, weather = null;
 let view = 'today', busyKey = null, pictureError = '';
 
 // ---------- helpers ----------
@@ -68,7 +68,7 @@ const askLocation = guard(async () => {
 // ---------- today's outfit ----------
 const outfit = () => plan?.ids?.map((id) => items.find((i) => i.id === id)).filter(Boolean) ?? [];
 async function choose() {
-  const picked = pickOutfit({ items: items.filter((i) => !i.check), history, weather, dressiness: settings.dressiness, date: today() });
+  const picked = pickOutfit({ items: items.filter((i) => !i.check), looks, history, weather, dressiness: settings.dressiness, date: today() });
   plan = { date: today(), ids: picked?.map((i) => i.id) ?? null, day: dayKind(), worn: false };
   pictureError = '';
   await saveKv('plan', plan);
@@ -343,19 +343,37 @@ async function applyLabels(text) {
   }
   return count;
 }
+// Styled outfits, one per line: look | dressiness | item name + item name
+async function applyLooks(text) {
+  const byName = new Map(items.filter((i) => !i.check).map((i) => [i.name.toLowerCase(), i.id]));
+  const found = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^look\|([123])\|(.+)$/);
+    const ids = m?.[2].split('+').map((n) => byName.get(n.trim().toLowerCase()));
+    if (ids?.every(Boolean)) found.push({ ids, dressiness: +m[1] });
+  }
+  if (!found.length) return 0;
+  looks = found;
+  await saveKv('styled', looks);
+  settings.dressiness = 2;
+  await saveKv('settings', settings);
+  if (!(plan?.worn && plan.date === today())) plan = null;
+  return found.length;
+}
 function pasteLabels() {
-  const d = $('dialog'), box = h('textarea', { rows: '8', 'aria-label': 'Labels', placeholder: 'Paste the labels here' });
+  const d = $('dialog'), box = h('textarea', { rows: '8', 'aria-label': 'Text from Claude', placeholder: 'Paste the text here' });
   const apply = h('button', { class: 'main', onclick: guard(async () => {
     apply.disabled = true;
     try {
       const n = await applyLabels(box.value);
-      if (!n) throw new Error('No labels matched your photos. Copy the whole text and paste it again.');
+      const outfits = await applyLooks(box.value);
+      if (!n && !outfits) throw new Error('Nothing matched your closet. Copy the whole text and paste it again.');
       d.close();
       await refreshDay();
-      toast(`Labelled ${n} items.`);
+      toast([n && `Labelled ${n} items.`, outfits && `Added ${outfits} outfits.`].filter(Boolean).join(' '));
     } catch (e) { d.close(); throw e; } finally { apply.disabled = false; }
   }) }, 'Apply');
-  d.replaceChildren(h('h2', { style: 'margin-top:0' }, 'Paste labels'), box,
+  d.replaceChildren(h('h2', { style: 'margin-top:0' }, 'Paste from Claude'), box,
     h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { onclick: () => d.close() }, 'Cancel'), apply));
   d.showModal();
 }
@@ -370,7 +388,7 @@ function closetView() {
     check.length > 0 && [h('h2', {}, 'Needs labels'),
       labelError && h('p', { class: 'error', role: 'alert' }, labelError),
       h('p', { class: 'soft' }, settings.key ? 'AI can fill these in, including photos with several items.' : 'Save a copy of your closet and send it to Claude to label. Or tap an item to label it yourself.'),
-      h('div', { class: 'row', style: 'margin:8px 0 12px' }, h('button', { disabled: !!working, onclick: settings.key ? guard(labelWaiting) : backup }, settings.key ? working || 'Label with AI' : 'Save a copy'), h('button', { onclick: pasteLabels }, 'Paste labels')), h('div', { class: 'grid' }, check.map(itemButton))],
+      h('div', { class: 'row', style: 'margin:8px 0 12px' }, h('button', { disabled: !!working, onclick: settings.key ? guard(labelWaiting) : backup }, settings.key ? working || 'Label with AI' : 'Save a copy'), h('button', { onclick: pasteLabels }, 'Paste from Claude')), h('div', { class: 'grid' }, check.map(itemButton))],
     TYPES.map((t) => {
       const list = items.filter((i) => i.type === t && !i.check);
       return list.length > 0 && [h('h2', {}, PLURAL[t]), h('div', { class: 'grid' }, list.map(itemButton))];
@@ -444,13 +462,16 @@ async function settingsView() {
       await saveKv('settings', settings);
       await refreshDay();
     })),
+    h('h2', {}, 'Outfits'),
+    h('p', { class: 'soft', style: 'margin-bottom:10px' }, looks.length ? `${looks.length} styled outfits, picked by weather and what you wore recently.` : 'Paste outfits styled by Claude to use them for your daily picks.'),
+    h('button', { onclick: pasteLabels }, 'Paste from Claude'),
     h('h2', {}, 'Backup'),
     h('p', { class: 'soft', style: 'margin-bottom:10px' }, 'Your closet lives only on this device. Save a copy to keep it safe or move it. Your key is left out.'),
     h('div', { class: 'row' }, h('button', { onclick: backup }, 'Save a copy'), h('button', { onclick: () => file.click() }, 'Load a copy')), file];
 }
 const backup = guard(async () => {
   // Plain text, because some phones refuse to share other kinds of data file.
-  const file = new File([JSON.stringify({ app: 'outfits', items: items.filter((i) => !i.sample), history })], `outfits-${today()}.txt`, { type: 'text/plain' });
+  const file = new File([JSON.stringify({ app: 'outfits', items: items.filter((i) => !i.sample), history, looks })], `outfits-${today()}.txt`, { type: 'text/plain' });
   if (navigator.maxTouchPoints && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
   }
@@ -468,7 +489,9 @@ const restore = guard(async (file) => {
   for (const i of items) await store.del('items', i.id);
   for (const i of data.items) await store.put('items', i.id, i);
   items = data.items; history = data.history; plan = null;
+  looks = Array.isArray(data.looks) ? data.looks : [];
   await saveKv('history', history);
+  await saveKv('styled', looks);
   await refreshDay();
   toast('Closet loaded.');
 });
@@ -486,8 +509,9 @@ async function render() {
 function go(v) { view = v; render(); scrollTo(0, 0); }
 
 async function start() {
-  [items, history, settings, plan] = await Promise.all([store.all('items'), store.get('kv', 'history'), store.get('kv', 'settings'), store.get('kv', 'plan')]);
+  [items, history, settings, plan, looks] = await Promise.all([store.all('items'), store.get('kv', 'history'), store.get('kv', 'settings'), store.get('kv', 'plan'), store.get('kv', 'styled')]);
   history ||= [];
+  looks ||= [];
   if (!settings) {
     settings = { dressiness: 1 };
     items = sampleCloset();

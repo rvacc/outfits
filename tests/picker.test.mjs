@@ -53,3 +53,19 @@ test('no outfit from a closet that cannot make one', () => {
 
 test('works without shoes or outerwear', () =>
   assert.ok(pick({ items: items.filter((i) => ['top', 'bottom'].includes(i.type)) }).length === 2));
+
+const L = (dressiness, ...ns) => ({ dressiness, ids: ns.map((n) => 'sample-' + n) });
+const looks = [L(1, 4, 6, 15), L(1, 5, 6, 15), L(1, 1, 9, 14), L(2, 4, 8, 15)];
+
+test('styled looks come first and suit the weather', () => {
+  assert.ok(['sample-4', 'sample-5'].includes(pick({ looks })[0].id));
+  assert.equal(outfitKey(pick({ looks, weather: hot })), [...looks[2].ids].sort().join('|'));
+  assert.equal(outfitKey(pick({ looks, dressiness: 2 })), [...looks[3].ids].sort().join('|'));
+});
+
+test('falls back to mixing when styled looks run out or lose a piece', () => {
+  const history = looks.slice(0, 2).map((l) => ({ date: '2026-12-30', status: 'skipped', ids: l.ids }));
+  const o = outfitKey(pick({ looks, history }));
+  assert.ok(o && !looks.some((l) => [...l.ids].sort().join('|') === o));
+  assert.ok(pick({ looks: [L(1, 99, 6)] }));
+});

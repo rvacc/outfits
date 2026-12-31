@@ -129,15 +129,52 @@ async function makePicture() {
   render();
 }
 
-// Without an OpenAI key: hand the photos to the ChatGPT app, then bring its picture back.
-// Nothing may be awaited before share(), or the phone refuses to open the share sheet.
+// Without an OpenAI key: hand the outfit to the ChatGPT app, then bring its picture back.
+// Everything goes in one image with the instructions written on it, so nothing depends on pasting.
+let sheet = { key: null, file: null };
+function prepareSheet(o) {
+  const key = outfitKey(o);
+  if (sheet.key !== key) sheet = { key, file: drawSheet(o) };
+  return sheet.file;
+}
+async function drawSheet(o) {
+  const W = 1600, cell = W / 2, photoH = 960, bar = 72, pad = 40, line = 58;
+  const pics = await Promise.all(o.map(async (i) => open(await (await fetch(i.img)).blob(), i.name)));
+  const c = document.createElement('canvas'), ctx = c.getContext('2d');
+  const font = '600 44px "Avenir Next", system-ui, sans-serif';
+  const words = ('Create one realistic full-length photo of an adult model wearing all of these clothes together as one outfit. ' +
+    'Use only the item named above each photo and ignore everything else in it. Unfold folded items. Match colour, print, fabric, neckline and length. ' +
+    (o.some((i) => i.type === 'shoes') ? '' : 'Add plain simple shoes. ') + 'Plain light grey background, head to shoes visible.').split(' ');
+  ctx.font = font;
+  const lines = [''];
+  for (const w of words) {
+    const next = (lines.at(-1) + ' ' + w).trim();
+    if (ctx.measureText(next).width > W - 2 * pad) lines.push(w); else lines[lines.length - 1] = next;
+  }
+  const top = lines.length * line + 2 * pad;
+  c.width = W;
+  c.height = top + Math.ceil(o.length / 2) * (photoH + bar);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#000';
+  ctx.font = font;
+  ctx.textBaseline = 'middle';
+  lines.forEach((t, n) => ctx.fillText(t, pad, pad + line * (n + 0.5)));
+  o.forEach((i, n) => {
+    const x = (n % 2) * cell, y = top + Math.floor(n / 2) * (photoH + bar), p = pics[n];
+    ctx.fillText(`${n + 1}. ${i.name}`, x + 16, y + bar / 2, cell - 32);
+    const k = Math.min((cell - 16) / p.width, (photoH - 16) / p.height);
+    ctx.drawImage(p, x + (cell - p.width * k) / 2, y + bar, p.width * k, p.height * k);
+  });
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.9));
+  return new File([blob], 'outfit.jpg', { type: 'image/jpeg' });
+}
+const copyInstructions = () => navigator.clipboard.writeText('Create an image: ' + outfitPrompt(outfit())).then(() => true, () => false);
 const sendToChatGPT = guard(async () => {
-  const o = outfit();
-  const files = o.map((i, n) => new File([Uint8Array.from(atob(i.img.split(',')[1]), (c) => c.charCodeAt(0))], `${n + 1}.jpg`, { type: 'image/jpeg' }));
+  copyInstructions();
+  const files = [await prepareSheet(outfit())];
   if (!navigator.canShare?.({ files })) throw new Error("This browser can't share photos. Open the app on your phone.");
-  const copied = navigator.clipboard.writeText('Create an image: ' + outfitPrompt(o)).then(() => true, () => false);
-  try { await navigator.share({ files }); } catch (e) { if (e.name === 'AbortError') return; throw new Error("Couldn't open the share menu. Try again."); }
-  if (!(await copied)) toast("The instructions didn't copy. Ask ChatGPT for a photo of a model wearing these clothes.");
+  try { await navigator.share({ files }); } catch (e) { if (e.name !== 'AbortError') throw new Error("Couldn't open the share menu. Tap the button again."); }
 });
 const pictureInput = () => h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: (e) => e.target.files[0] && addPicture(e.target.files[0]) });
 const addPicture = guard(async (file) => {
@@ -171,12 +208,14 @@ async function todayView() {
     : settings.key ? h('button', { onclick: makePicture, disabled: !!busyKey }, 'Create picture')
     : null;
   const own = !settings.key && !o.some((i) => i.sample), input = own && pictureInput();
+  if (own && !look) prepareSheet(o).catch((e) => { console.error(e); sheet = { key: null, file: null }; });
   return [...head,
     h('div', { class: 'look' }, h('img', { src: look?.img || figureImage(o), alt: 'Outfit: ' + o.map((i) => i.name).join(', ') }), over && h('div', { class: 'under' }, over)),
     pictureError && h('p', { class: 'error', role: 'alert' }, pictureError),
     input,
     own && !look && h('div', { class: 'row' }, h('button', { onclick: sendToChatGPT }, 'Send to ChatGPT'), h('button', { onclick: () => input.click() }, 'Add its picture')),
-    own && !look && h('p', { class: 'soft', style: 'margin:8px 0 12px' }, 'In ChatGPT, paste the copied instructions and send. Save the picture it makes, then add it here.'),
+    own && !look && h('p', { class: 'soft', style: 'margin:8px 0 12px' }, 'Send the picture as it is: the instructions are written on it. Save what ChatGPT makes, then add it here.'),
+    own && !look && h('button', { class: 'link', onclick: async () => toast((await copyInstructions()) ? 'Copied. Paste them into ChatGPT.' : "Couldn't copy the instructions.") }, 'Copy instructions as text'),
     own && look && h('button', { class: 'link', onclick: () => input.click() }, 'Change picture'),
     h('div', { class: 'row' },
       h('button', { onclick: tryAnother, disabled: plan.worn }, 'Try another'),

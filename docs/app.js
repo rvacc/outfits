@@ -1,7 +1,7 @@
 import * as store from './store.js';
 import { TYPES, outfitKey, pickOutfit, wantedWarmth, needsLayer } from './picker.js';
 import { figureImage, sampleCloset } from './drawings.js';
-import { labelPhoto, pictureOutfit } from './ai.js';
+import { labelPhoto, outfitPrompt, pictureOutfit } from './ai.js';
 
 const $ = (id) => document.getElementById(id);
 const PLURAL = { top: 'Tops', bottom: 'Bottoms', dress: 'Dresses', outerwear: 'Coats and jackets', shoes: 'Shoes' };
@@ -129,6 +129,23 @@ async function makePicture() {
   render();
 }
 
+// Without an OpenAI key: hand the photos to the ChatGPT app, then bring its picture back.
+// Nothing may be awaited before share(), or the phone refuses to open the share sheet.
+const sendToChatGPT = guard(async () => {
+  const o = outfit();
+  const files = o.map((i, n) => new File([Uint8Array.from(atob(i.img.split(',')[1]), (c) => c.charCodeAt(0))], `${n + 1}.jpg`, { type: 'image/jpeg' }));
+  if (!navigator.canShare?.({ files })) throw new Error("This browser can't share photos. Open the app on your phone.");
+  const copied = navigator.clipboard.writeText('Create an image: ' + outfitPrompt(o)).then(() => true, () => false);
+  try { await navigator.share({ files }); } catch (e) { if (e.name === 'AbortError') return; throw new Error("Couldn't open the share menu. Try again."); }
+  if (!(await copied)) toast("The instructions didn't copy. Ask ChatGPT for a photo of a model wearing these clothes.");
+});
+const pictureInput = () => h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: (e) => e.target.files[0] && addPicture(e.target.files[0]) });
+const addPicture = guard(async (file) => {
+  const key = outfitKey(outfit());
+  await store.put('looks', key, { img: toJpeg(await open(file, file.name), 1536), cost: 0 });
+  render();
+});
+
 async function todayView() {
   const o = outfit();
   const date = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
@@ -150,12 +167,17 @@ async function todayView() {
   const key = outfitKey(o), look = await store.get('looks', key);
   const over = busyKey === key ? h('span', { class: 'busy', role: 'status' }, 'Creating your picture, about a minute')
     : look ? null
-    : settings.key && o.some((i) => i.sample) ? h('button', { onclick: () => go('closet') }, 'Add your own clothes')
+    : o.some((i) => i.sample) ? h('button', { onclick: () => go('closet') }, 'Add your own clothes')
     : settings.key ? h('button', { onclick: makePicture, disabled: !!busyKey }, 'Create picture')
-    : h('button', { onclick: () => go('settings') }, 'Set up real pictures');
+    : null;
+  const own = !settings.key && !o.some((i) => i.sample), input = own && pictureInput();
   return [...head,
     h('div', { class: 'look' }, h('img', { src: look?.img || figureImage(o), alt: 'Outfit: ' + o.map((i) => i.name).join(', ') }), over && h('div', { class: 'under' }, over)),
     pictureError && h('p', { class: 'error', role: 'alert' }, pictureError),
+    input,
+    own && !look && h('div', { class: 'row' }, h('button', { onclick: sendToChatGPT }, 'Send to ChatGPT'), h('button', { onclick: () => input.click() }, 'Add its picture')),
+    own && !look && h('p', { class: 'soft', style: 'margin:8px 0 12px' }, 'In ChatGPT, paste the copied instructions and send. Save the picture it makes, then add it here.'),
+    own && look && h('button', { class: 'link', onclick: () => input.click() }, 'Change picture'),
     h('div', { class: 'row' },
       h('button', { onclick: tryAnother, disabled: plan.worn }, 'Try another'),
       h('button', { class: 'main', 'aria-pressed': String(plan.worn), onclick: toggleWorn }, plan.worn ? 'Worn today ✓' : 'Wear this')),
@@ -262,8 +284,8 @@ function closetView() {
     !items.length && h('p', { class: 'soft' }, 'Add photos of your clothes, one item each or a whole drawer.'),
     check.length > 0 && [h('h2', {}, 'Needs labels'),
       labelError && h('p', { class: 'error', role: 'alert' }, labelError),
-      h('p', { class: 'soft' }, settings.key ? 'AI can fill these in, including photos with several items.' : 'Add your OpenAI key and the app labels these for you.'),
-      h('button', { style: 'margin:8px 0 12px', disabled: !!working, onclick: settings.key ? guard(labelWaiting) : () => go('settings') }, settings.key ? working || 'Label with AI' : 'Add key in Settings'), h('div', { class: 'grid' }, check.map(itemButton))],
+      h('p', { class: 'soft' }, settings.key ? 'AI can fill these in, including photos with several items.' : 'Save a copy of your closet and send it to Claude to label. Or tap an item to label it yourself.'),
+      h('button', { style: 'margin:8px 0 12px', disabled: !!working, onclick: settings.key ? guard(labelWaiting) : backup }, settings.key ? working || 'Label with AI' : 'Save a copy'), h('div', { class: 'grid' }, check.map(itemButton))],
     TYPES.map((t) => {
       const list = items.filter((i) => i.type === t && !i.check);
       return list.length > 0 && [h('h2', {}, PLURAL[t]), h('div', { class: 'grid' }, list.map(itemButton))];
@@ -322,14 +344,14 @@ async function settingsView() {
     await labelWaiting();
   });
   const dropKey = guard(async () => { delete settings.key; await saveKv('settings', settings); render(); toast('Key removed.'); });
-  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: (e) => e.target.files[0] && restore(e.target.files[0]) });
+  const file = h('input', { type: 'file', accept: '.txt,.json,text/plain,application/json', hidden: true, onchange: (e) => e.target.files[0] && restore(e.target.files[0]) });
   const temps = ['Local', ...Object.keys(TEMPS)];
   return [h('h1', {}, 'Settings'),
-    h('h2', {}, 'OpenAI key'),
-    h('p', { class: 'soft' }, 'Used to label your photos and create outfit pictures. It stays on this device and is only sent to OpenAI.'),
+    h('h2', {}, 'OpenAI key (optional)'),
+    h('p', { class: 'soft' }, 'The app works without one. With a paid key, it labels photos and creates pictures by itself. The key stays on this device and is only sent to OpenAI.'),
     h('label', { class: 'field' }, 'Key', keyBox),
     h('div', { class: 'row' }, h('button', { class: 'main', onclick: saveKey }, 'Save key'), settings.key && h('button', { onclick: dropKey }, 'Remove key')),
-    h('p', { class: 'soft', style: 'margin-top:10px' }, `Pictures this month: about $${spend.toFixed(2)} US. The first outfit each day gets a picture automatically.`),
+    settings.key && h('p', { class: 'soft', style: 'margin-top:10px' }, `Pictures this month: about $${spend.toFixed(2)} US. The first outfit each day gets a picture automatically.`),
     h('h2', {}, 'Weather'),
     segment(temps, settings.temp ? temps.indexOf(settings.temp) : settings.place ? 0 : -1, guard(async (i) => {
       if (i === 0) return askLocation();
@@ -342,8 +364,12 @@ async function settingsView() {
     h('div', { class: 'row' }, h('button', { onclick: backup }, 'Save a copy'), h('button', { onclick: () => file.click() }, 'Load a copy')), file];
 }
 const backup = guard(async () => {
-  const blob = new Blob([JSON.stringify({ app: 'outfits', items: items.filter((i) => !i.sample), history })], { type: 'application/json' });
-  const a = h('a', { href: URL.createObjectURL(blob), download: `outfits-${today()}.json` });
+  // Plain text, because some phones refuse to share other kinds of data file.
+  const file = new File([JSON.stringify({ app: 'outfits', items: items.filter((i) => !i.sample), history })], `outfits-${today()}.txt`, { type: 'text/plain' });
+  if (navigator.maxTouchPoints && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = h('a', { href: URL.createObjectURL(file), download: file.name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 });

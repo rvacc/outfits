@@ -59,6 +59,13 @@ export async function labelPhoto(key, img) {
   return JSON.parse(text).items;
 }
 
+export const outfitPrompt = (outfit) =>
+  'A realistic full-length photo of a generic adult model wearing exactly the clothes in these photos, together as one outfit. ' +
+  outfit.map((i, n) => `Photo ${n + 1}: ${i.name} (${i.type}).`).join(' ') +
+  " Match each item's colour, print, fabric, neckline and length. Some items may be folded or have other clothes beside them: show the named item unfolded and worn, and ignore the rest. Use only the clothing from the photos, not any people or backgrounds in them. " +
+  (outfit.some((i) => i.type === 'shoes') ? '' : 'Add plain simple shoes. ') +
+  'Do not add other clothing or accessories. Plain light grey background, standing, facing the camera, head to shoes visible.';
+
 const blob = async (url) => (await fetch(url)).blob();
 
 export async function pictureOutfit(key, outfit) {
@@ -67,12 +74,7 @@ export async function pictureOutfit(key, outfit) {
   form.append('size', '1024x1536');
   form.append('quality', 'medium');
   form.append('output_format', 'jpeg');
-  form.append('prompt',
-    'A realistic full-length photo of a generic adult model wearing exactly the clothes in these photos, together as one outfit. ' +
-    outfit.map((i, n) => `Photo ${n + 1}: ${i.name} (${i.type}).`).join(' ') +
-    " Match each item's colour, print, fabric, neckline and length. Some items may be folded or have other clothes beside them: show the named item unfolded and worn, and ignore the rest. Use only the clothing from the photos, not any people or backgrounds in them. " +
-    (outfit.some((i) => i.type === 'shoes') ? '' : 'Add plain simple shoes. ') +
-    'Do not add other clothing or accessories. Plain light grey background, standing, facing the camera, head to shoes visible.');
+  form.append('prompt', outfitPrompt(outfit));
   for (const [n, i] of outfit.entries()) form.append('image[]', await blob(i.img), `${n + 1}.jpg`);
   const res = await call('images/edits', key, form);
   const b64 = res.data?.[0]?.b64_json;

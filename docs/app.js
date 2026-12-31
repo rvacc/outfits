@@ -4,8 +4,8 @@ import { figureImage, sampleCloset } from './drawings.js';
 import { labelPhoto, outfitPrompt, pictureOutfit } from './ai.js';
 
 const $ = (id) => document.getElementById(id);
-const PLURAL = { top: 'Tops', bottom: 'Bottoms', dress: 'Dresses', outerwear: 'Coats and jackets', shoes: 'Shoes' };
-const SINGULAR = { top: 'Top', bottom: 'Bottom', dress: 'Dress or jumpsuit', outerwear: 'Coat or jacket', shoes: 'Shoes' };
+const PLURAL = { top: 'Tops', bottom: 'Bottoms', dress: 'Dresses', outerwear: 'Jackets and cardigans', shoes: 'Shoes' };
+const SINGULAR = { top: 'Top', bottom: 'Bottom', dress: 'Dress or jumpsuit', outerwear: 'Jacket or cardigan', shoes: 'Shoes' };
 const WARMTH = ['Light', 'Medium', 'Warm'], DRESSY = ['Casual', 'Smart', 'Dressy'];
 const TEMPS = { Cold: { high: 3, low: -3, rain: 0 }, Mild: { high: 16, low: 10, rain: 0 }, Hot: { high: 27, low: 18, rain: 0 } };
 
@@ -185,7 +185,7 @@ async function todayView() {
 }
 
 // ---------- closet ----------
-const itemButton = (i) => h('button', { class: 'item', onclick: () => editItem(i) }, h('img', { src: i.img, alt: '' }), i.name);
+const itemButton = (i) => h('button', { class: 'item', onclick: () => editItem(i) }, h('img', { src: i.img, alt: '', loading: 'lazy', decoding: 'async' }), i.name);
 
 async function open(blob, name) {
   try { return await createImageBitmap(blob); } catch { throw new Error(`Couldn't open ${name}. Try a JPEG or PNG.`); }

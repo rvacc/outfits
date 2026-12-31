@@ -34,7 +34,7 @@ function colourPenalty(items) {
   return p + Math.max(0, patterned - 1) * 3;
 }
 
-const RECENT = { top: 4, dress: 4, bottom: 2, shoes: 0.5, outerwear: 0.5 };
+const RECENT = { top: 4, dress: 4, bottom: 4, shoes: 0.5, outerwear: 3 };
 
 // Which warmth (1 light, 2 medium, 3 warm) suits the day.
 export const wantedWarmth = (high) => (high >= 22 ? 1 : high >= 12 ? 2 : 3);
@@ -66,7 +66,9 @@ export function pickOutfit({ items, history, weather, dressiness, date }) {
   }
 
   const itemScore = (i) => {
-    let s = -2 * Math.abs(i.warmth - want) - 2 * Math.abs(i.dressiness - dressiness);
+    const off = Math.abs(i.warmth - want);
+    // Jeans are fine on a cold day; shorts are not.
+    let s = -(i.type === 'bottom' ? [0, 1, 6][off] : 2 * off) - 2 * Math.abs(i.dressiness - dressiness);
     const ago = lastWorn[i.id];
     if (ago !== undefined && ago < 7) s -= RECENT[i.type] * (1 - ago / 7);
     if (i.type !== 'shoes' && i.type !== 'outerwear') s -= 1.5 * (skippedPieces[i.id] || 0);

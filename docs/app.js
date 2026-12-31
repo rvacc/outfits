@@ -165,16 +165,24 @@ async function todayView() {
 // ---------- closet ----------
 const itemButton = (i) => h('button', { class: 'item', onclick: () => editItem(i) }, h('img', { src: i.img, alt: '' }), i.name);
 
-async function shrink(file) {
-  let bmp;
-  try { bmp = await createImageBitmap(file); } catch { throw new Error(`Couldn't open ${file.name}. Try a JPEG or PNG.`); }
-  const k = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
-  const c = h('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+async function open(blob, name) {
+  try { return await createImageBitmap(blob); } catch { throw new Error(`Couldn't open ${name}. Try a JPEG or PNG.`); }
+}
+// Draws part of a picture (all of it by default) as a JPEG no larger than max.
+function toJpeg(bmp, max, [x, y, w, h_] = [0, 0, bmp.width, bmp.height]) {
+  const k = Math.min(1, max / Math.max(w, h_));
+  const c = h('canvas', { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h_ * k)) });
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, c.width, c.height);
-  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  ctx.drawImage(bmp, x, y, w, h_, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85);
+}
+function cropArea(bmp, box) {
+  const at = (v) => Math.max(0, Math.min(1000, v)) / 1000, pad = 15;
+  const x = at(box.left - pad) * bmp.width, y = at(box.top - pad) * bmp.height;
+  const w = at(box.right + pad) * bmp.width - x, h_ = at(box.bottom + pad) * bmp.height - y;
+  return w > 20 && h_ > 20 ? [x, y, w, h_] : undefined;
 }
 
 async function removeSamples() {
@@ -186,38 +194,76 @@ async function removeSamples() {
   await saveKv('history', history);
 }
 
-let adding = '';
+let working = '', labelError = '';
 async function addPhotos(files) {
-  let failed = 0, unlabelled = 0, lastError = '';
+  let failed = '';
   for (const [n, file] of files.entries()) {
-    adding = `Adding ${n + 1} of ${files.length}`;
+    working = `Adding ${n + 1} of ${files.length}`;
     render();
     try {
-      const img = await shrink(file);
-      let labels = { type: 'top', name: 'New item', color: '#888888', neutral: true, pattern: false, warmth: 2, dressiness: 1 };
-      let check = true;
-      if (settings.key) try { labels = await labelPhoto(settings.key, img); check = false; } catch (e) { lastError = e.message; }
-      if (check) unlabelled++;
-      const item = { ...labels, id: crypto.randomUUID(), img, check };
+      const img = toJpeg(await open(file, file.name), 1600);
+      const item = { id: crypto.randomUUID(), img, check: true, type: 'top', name: 'New item', color: '#888888', neutral: true, pattern: false, warmth: 2, dressiness: 1 };
       await store.put('items', item.id, item);
       await removeSamples();
       items.push(item);
-    } catch (e) { console.error(e); failed++; lastError = e.message; }
+    } catch (e) { console.error(e); failed = e.message; }
   }
-  adding = '';
+  working = '';
+  if (failed) toast(failed);
+  await labelWaiting();
+}
+
+// Labels every waiting photo, three at a time. A photo of several items becomes several items.
+async function labelWaiting() {
+  const waiting = items.filter((i) => i.check);
+  labelError = '';
+  if (settings.key && waiting.length && !working) {
+    let done = 0, next = 0, stop = false;
+    const say = () => { working = `Labelling ${Math.min(done + 1, waiting.length)} of ${waiting.length}`; render(); };
+    say();
+    const worker = async () => {
+      while (next < waiting.length && !stop) {
+        const item = waiting[next++];
+        try {
+          const found = (await labelPhoto(settings.key, item.img)).slice(0, 20);
+          if (!found.length) throw new Error("Couldn't find clothes in one of the photos. Tap it to label it yourself.");
+          const bmp = await open(await (await fetch(item.img)).blob(), 'that photo');
+          const made = found.map(({ box, ...labels }, n) => ({
+            ...labels, check: false,
+            id: n ? crypto.randomUUID() : item.id,
+            img: toJpeg(bmp, 1024, found.length > 1 ? cropArea(bmp, box) : undefined),
+          }));
+          // Skip if it was labelled by hand or removed while we waited.
+          if (items.find((i) => i.id === item.id)?.check) {
+            for (const m of made) await store.put('items', m.id, m);
+            items = items.filter((i) => i.id !== item.id).concat(made);
+          }
+        } catch (e) {
+          console.error(e);
+          labelError = e.message;
+          if (/OpenAI/.test(e.message)) stop = true;
+        }
+        done++;
+        if (done < waiting.length && !stop) say();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    working = '';
+  }
   await refreshDay();
-  const ok = files.length - failed;
-  toast([ok && `Added ${ok} ${ok === 1 ? 'item' : 'items'}.`, unlabelled && `${unlabelled} still need labels: tap to fill in.`, failed && `${failed} failed.`, lastError].filter(Boolean).join(' '));
 }
 
 function closetView() {
   const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => { const f = [...e.target.files]; if (f.length) guard(addPhotos)(f); } });
   const check = items.filter((i) => i.check);
   return [
-    h('div', { class: 'row head' }, h('h1', {}, 'Closet'), h('button', { class: 'main', disabled: !!adding, onclick: () => picker.click() }, adding || 'Add photos')), picker,
+    h('div', { class: 'row head' }, h('h1', {}, 'Closet'), h('button', { class: 'main', disabled: !!working, onclick: () => picker.click() }, working || 'Add photos')), picker,
     items.some((i) => i.sample) && h('p', { class: 'soft' }, 'These are sample clothes. They disappear when you add your first photo.'),
-    !items.length && h('p', { class: 'soft' }, 'Add one photo per item of clothing.'),
-    check.length > 0 && [h('h2', {}, 'Needs labels'), h('div', { class: 'grid' }, check.map(itemButton))],
+    !items.length && h('p', { class: 'soft' }, 'Add photos of your clothes, one item each or a whole drawer.'),
+    check.length > 0 && [h('h2', {}, 'Needs labels'),
+      labelError && h('p', { class: 'error', role: 'alert' }, labelError),
+      h('p', { class: 'soft' }, settings.key ? 'AI can fill these in, including photos with several items.' : 'Add your OpenAI key and the app labels these for you.'),
+      h('button', { style: 'margin:8px 0 12px', disabled: !!working, onclick: settings.key ? guard(labelWaiting) : () => go('settings') }, settings.key ? working || 'Label with AI' : 'Add key in Settings'), h('div', { class: 'grid' }, check.map(itemButton))],
     TYPES.map((t) => {
       const list = items.filter((i) => i.type === t && !i.check);
       return list.length > 0 && [h('h2', {}, PLURAL[t]), h('div', { class: 'grid' }, list.map(itemButton))];
@@ -238,7 +284,7 @@ function editItem(item) {
     draft.name = draft.name.trim() || 'Unnamed item';
     draft.check = false;
     await store.put('items', draft.id, draft);
-    items = items.map((i) => (i.id === draft.id ? draft : i));
+    items = items.filter((i) => i.id !== draft.id).concat(draft);
     d.close();
     if (!plan.worn && draft.type !== item.type) plan = null;
     await refreshDay();
@@ -273,6 +319,7 @@ async function settingsView() {
     settings.key = v;
     await saveKv('settings', settings);
     render(); toast('Key saved on this device.');
+    await labelWaiting();
   });
   const dropKey = guard(async () => { delete settings.key; await saveKv('settings', settings); render(); toast('Key removed.'); });
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: (e) => e.target.files[0] && restore(e.target.files[0]) });

@@ -275,6 +275,52 @@ async function labelWaiting() {
   await refreshDay();
 }
 
+// Labels written elsewhere and pasted in. One line per item, matched to photos already on this device:
+// first 8 characters of the id | type | name | colour | n(eutral) p(attern) | warmth | dressiness | optional crop in %
+// or: id | x   to remove a repeated photo.
+const CODES = { t: 'top', b: 'bottom', d: 'dress', o: 'outerwear', s: 'shoes' };
+async function applyLabels(text) {
+  const byId = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-f]{8})\|(?:(x)|([tbdos])\|([^|]+)\|([0-9a-f]{6})\|(n?p?)\|([123])\|([123])(?:\|(\d+),(\d+),(\d+),(\d+))?)$/);
+    if (m) (byId[m[1]] ||= []).push(m);
+  }
+  let count = 0;
+  for (const item of items.filter((i) => i.check && byId[i.id.slice(0, 8)])) {
+    const lines = byId[item.id.slice(0, 8)];
+    let made = [];
+    if (!lines[0][2]) {
+      const bmp = lines[0][9] ? await open(await (await fetch(item.img)).blob(), 'a photo') : null;
+      made = lines.map((m, n) => ({
+        id: n ? crypto.randomUUID() : item.id, check: false,
+        type: CODES[m[3]], name: m[4], color: '#' + m[5], neutral: m[6].includes('n'), pattern: m[6].includes('p'), warmth: +m[7], dressiness: +m[8],
+        img: bmp && m[9] ? toJpeg(bmp, 1024, [m[9] * bmp.width / 100, m[10] * bmp.height / 100, (m[11] - m[9]) * bmp.width / 100, (m[12] - m[10]) * bmp.height / 100]) : item.img,
+      }));
+    }
+    for (const m of made) await store.put('items', m.id, m);
+    if (!made.length) await store.del('items', item.id);
+    items = items.filter((i) => i.id !== item.id).concat(made);
+    count += made.length;
+  }
+  return count;
+}
+function pasteLabels() {
+  const d = $('dialog'), box = h('textarea', { rows: '8', 'aria-label': 'Labels', placeholder: 'Paste the labels here' });
+  const apply = h('button', { class: 'main', onclick: guard(async () => {
+    apply.disabled = true;
+    try {
+      const n = await applyLabels(box.value);
+      if (!n) throw new Error('No labels matched your photos. Copy the whole text and paste it again.');
+      d.close();
+      await refreshDay();
+      toast(`Labelled ${n} items.`);
+    } catch (e) { d.close(); throw e; } finally { apply.disabled = false; }
+  }) }, 'Apply');
+  d.replaceChildren(h('h2', { style: 'margin-top:0' }, 'Paste labels'), box,
+    h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { onclick: () => d.close() }, 'Cancel'), apply));
+  d.showModal();
+}
+
 function closetView() {
   const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => { const f = [...e.target.files]; if (f.length) guard(addPhotos)(f); } });
   const check = items.filter((i) => i.check);
@@ -285,7 +331,7 @@ function closetView() {
     check.length > 0 && [h('h2', {}, 'Needs labels'),
       labelError && h('p', { class: 'error', role: 'alert' }, labelError),
       h('p', { class: 'soft' }, settings.key ? 'AI can fill these in, including photos with several items.' : 'Save a copy of your closet and send it to Claude to label. Or tap an item to label it yourself.'),
-      h('button', { style: 'margin:8px 0 12px', disabled: !!working, onclick: settings.key ? guard(labelWaiting) : backup }, settings.key ? working || 'Label with AI' : 'Save a copy'), h('div', { class: 'grid' }, check.map(itemButton))],
+      h('div', { class: 'row', style: 'margin:8px 0 12px' }, h('button', { disabled: !!working, onclick: settings.key ? guard(labelWaiting) : backup }, settings.key ? working || 'Label with AI' : 'Save a copy'), h('button', { onclick: pasteLabels }, 'Paste labels')), h('div', { class: 'grid' }, check.map(itemButton))],
     TYPES.map((t) => {
       const list = items.filter((i) => i.type === t && !i.check);
       return list.length > 0 && [h('h2', {}, PLURAL[t]), h('div', { class: 'grid' }, list.map(itemButton))];

@@ -18,6 +18,7 @@ button:disabled{opacity:.55}
 .head>button{flex:none}
 .look{margin:10px 0;border-radius:20px;overflow:hidden;background:var(--card)}
 .look>img{width:100%;height:min(50vh,560px);object-fit:contain;display:block}
+.look.drawn>img{height:min(32vh,360px);padding:8px 0}
 .under{margin:0 0 12px;display:flex;justify-content:center}
 .busy{background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:15px;font-weight:600}
 .error{color:var(--bad);font-size:15px;margin:8px 0}

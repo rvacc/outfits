@@ -217,7 +217,7 @@ async function todayView() {
     h('button', { onclick: tryAnother, disabled: plan.worn }, 'Try another'),
     h('button', { class: 'main', 'aria-pressed': String(plan.worn), onclick: toggleWorn }, plan.worn ? 'Worn today ✓' : 'Wear this'));
   return [...head,
-    h('div', { class: look ? 'look' : 'look drawn' }, h('img', { src: look?.img || figureImage(o), alt: 'Outfit: ' + names })),
+    h('div', { class: look ? 'look' : 'look drawn' }, h('button', { class: 'pic', 'aria-label': 'Zoom in on the outfit', onclick: () => zoom(look?.img || figureImage(o), names) }, h('img', { src: look?.img || figureImage(o), alt: 'Outfit: ' + names }))),
     !look && pieces,
     over && h('div', { class: 'under' }, over),
     pictureError && h('p', { class: 'error', role: 'alert' }, pictureError),
@@ -232,7 +232,26 @@ async function todayView() {
 }
 
 // ---------- closet ----------
-const itemButton = (i) => h('button', { class: 'item', onclick: () => editItem(i) }, h('img', { src: i.img, alt: '', loading: 'lazy', decoding: 'async' }), i.name);
+const itemButton = (i) => h('div', { class: 'item' },
+  h('button', { class: 'pic', 'aria-label': `Zoom in on ${i.name}`, onclick: () => zoom(i.img, i.name, i) }, h('img', { src: i.img, alt: '', loading: 'lazy', decoding: 'async' })),
+  h('span', {}, i.name),
+  h('button', { class: 'link', 'aria-label': `Edit ${i.name}`, onclick: () => editItem(i) }, 'Edit'));
+
+const zoomBox = h('dialog', { id: 'zoom' });
+document.body.append(zoomBox);
+// Shows a picture full screen. Tapping it goes closer to that spot, and tapping again goes back.
+function zoom(src, name, item) {
+  const frame = h('button', { class: 'frame', 'aria-label': 'Zoom closer or back out', onclick: (e) => {
+    const img = frame.firstChild, r = img.getBoundingClientRect();
+    const x = e.detail ? (e.clientX - r.left) / r.width : 0.5, y = e.detail ? (e.clientY - r.top) / r.height : 0.5;
+    if (!frame.classList.toggle('close')) return;
+    frame.scrollTo(x * img.offsetWidth - frame.clientWidth / 2, y * img.offsetHeight - frame.clientHeight / 2);
+  } }, h('img', { src, alt: name }));
+  zoomBox.replaceChildren(frame, h('p', {}, name), h('div', { class: 'row' },
+    item && h('button', { onclick: () => { zoomBox.close(); editItem(item); } }, 'Edit'),
+    h('button', { class: 'main', onclick: () => zoomBox.close() }, 'Close')));
+  zoomBox.showModal();
+}
 
 async function open(blob, name) {
   try { return await createImageBitmap(blob); } catch { throw new Error(`Couldn't open ${name}. Try a JPEG or PNG.`); }

@@ -209,18 +209,28 @@ async function todayView() {
     : null;
   const own = !settings.key && !o.some((i) => i.sample), input = own && pictureInput();
   if (own && !look) prepareSheet(o).catch((e) => { console.error(e); sheet = { key: null, file: null }; });
+  const names = o.map((i) => i.name).join(', ');
+  // Your own clothes are shown as photos; the drawn figure is only for the samples.
+  const picture = look?.img || (o.some((i) => i.sample) && figureImage(o));
+  const pieces = h('div', { class: 'pieces' }, o.map(itemButton));
+  // Always on screen, so load straight away instead of flashing blank.
+  pieces.querySelectorAll('img').forEach((i) => { i.loading = 'eager'; i.decoding = 'sync'; });
+  const choices = h('div', { class: 'row' },
+    h('button', { onclick: tryAnother, disabled: plan.worn }, 'Try another'),
+    h('button', { class: 'main', 'aria-pressed': String(plan.worn), onclick: toggleWorn }, plan.worn ? 'Worn today ✓' : 'Wear this'));
   return [...head,
-    h('div', { class: 'look' }, h('img', { src: look?.img || figureImage(o), alt: 'Outfit: ' + o.map((i) => i.name).join(', ') }), over && h('div', { class: 'under' }, over)),
+    picture && h('div', { class: 'look' }, h('img', { src: picture, alt: 'Outfit: ' + names })),
+    !picture && pieces,
+    over && h('div', { class: 'under' }, over),
     pictureError && h('p', { class: 'error', role: 'alert' }, pictureError),
+    choices,
     input,
+    picture && pieces,
+    h('div', { style: 'margin:12px 0' }, mood),
     own && !look && h('div', { class: 'row' }, h('button', { onclick: sendToChatGPT }, 'Send to ChatGPT'), h('button', { onclick: () => input.click() }, 'Add its picture')),
-    own && !look && h('p', { class: 'soft', style: 'margin:8px 0 12px' }, 'Send the picture as it is: the instructions are written on it. Save what ChatGPT makes, then add it here.'),
+    own && !look && h('p', { class: 'soft', style: 'margin:8px 0 0' }, 'Send the picture as it is: the instructions are written on it. Save what ChatGPT makes, then add it here.'),
     own && !look && h('button', { class: 'link', onclick: async () => toast((await copyInstructions()) ? 'Copied. Paste them into ChatGPT.' : "Couldn't copy the instructions.") }, 'Copy instructions as text'),
-    own && look && h('button', { class: 'link', onclick: () => input.click() }, 'Change picture'),
-    h('div', { class: 'row' },
-      h('button', { onclick: tryAnother, disabled: plan.worn }, 'Try another'),
-      h('button', { class: 'main', 'aria-pressed': String(plan.worn), onclick: toggleWorn }, plan.worn ? 'Worn today ✓' : 'Wear this')),
-    h('div', { class: 'pieces' }, o.map(itemButton)), mood];
+    own && look && h('button', { class: 'link', onclick: () => input.click() }, 'Change picture')];
 }
 
 // ---------- closet ----------

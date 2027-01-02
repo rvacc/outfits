@@ -69,3 +69,11 @@ test('falls back to mixing when styled looks run out or lose a piece', () => {
   assert.ok(o && !looks.some((l) => [...l.ids].sort().join('|') === o));
   assert.ok(pick({ looks: [L(1, 99, 6)] }));
 });
+
+test('a styled look can include accessories, and mixing by rule ignores them', () => {
+  const belt = { ...items[0], id: 'belt', type: 'accessory', name: 'Brown belt', warmth: 1 };
+  const closet = [...items, belt], ids = [...looks[0].ids, 'belt'];
+  assert.equal(outfitKey(pick({ items: closet, looks: [{ ids, dressiness: 1 }] })), [...ids].sort().join('|'));
+  assert.ok(!types(pick({ items: closet })).includes('accessory'));
+  assert.ok(pick({ items: closet, looks: [{ ids, dressiness: 1 }], history: [wore([belt], '2026-12-29')] }));
+});

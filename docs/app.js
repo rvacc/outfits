@@ -4,8 +4,8 @@ import { figureImage, sampleCloset } from './drawings.js';
 import { labelPhoto, outfitPrompt, pictureOutfit } from './ai.js';
 
 const $ = (id) => document.getElementById(id);
-const PLURAL = { top: 'Tops', bottom: 'Bottoms', dress: 'Dresses', outerwear: 'Jackets and cardigans', shoes: 'Shoes' };
-const SINGULAR = { top: 'Top', bottom: 'Bottom', dress: 'Dress or jumpsuit', outerwear: 'Jacket or cardigan', shoes: 'Shoes' };
+const PLURAL = { top: 'Tops', bottom: 'Bottoms', dress: 'Dresses', outerwear: 'Jackets and cardigans', shoes: 'Shoes', accessory: 'Belts, bags and jewelry' };
+const SINGULAR = { top: 'Top', bottom: 'Bottom', dress: 'Dress or jumpsuit', outerwear: 'Jacket or cardigan', shoes: 'Shoes', accessory: 'Belt, bag or jewelry' };
 const WARMTH = ['Light', 'Medium', 'Warm'], DRESSY = ['Casual', 'Smart', 'Dressy'];
 const TEMPS = { Cold: { high: 3, low: -3, rain: 0 }, Mild: { high: 16, low: 10, rain: 0 }, Hot: { high: 27, low: 18, rain: 0 } };
 
@@ -344,11 +344,11 @@ async function labelWaiting() {
 // Labels written elsewhere and pasted in. One line per item, matched to photos already on this device:
 // first 8 characters of the id | type | name | colour | n(eutral) p(attern) | warmth | dressiness | optional crop in %
 // or: id | x   to remove a repeated photo.
-const CODES = { t: 'top', b: 'bottom', d: 'dress', o: 'outerwear', s: 'shoes' };
+const CODES = { t: 'top', b: 'bottom', d: 'dress', o: 'outerwear', s: 'shoes', a: 'accessory' };
 async function applyLabels(text) {
   const byId = {};
   for (const line of text.split(/\r?\n/)) {
-    const m = line.trim().match(/^([0-9a-f]{8})\|(?:(x)|([tbdos])\|([^|]+)\|([0-9a-f]{6})\|(n?p?)\|([123])\|([123])(?:\|(\d+),(\d+),(\d+),(\d+))?)$/);
+    const m = line.trim().match(/^([0-9a-f]{8})\|(?:(x)|([tbdosa])\|([^|]+)\|([0-9a-f]{6})\|(n?p?)\|([123])\|([123])(?:\|(\d+),(\d+),(\d+),(\d+))?)$/);
     if (m) (byId[m[1]] ||= []).push(m);
   }
   let count = 0;

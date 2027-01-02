@@ -1,6 +1,6 @@
 // Chooses an outfit. Pure functions only, so they can be tested without a browser.
 
-export const TYPES = ['top', 'bottom', 'dress', 'outerwear', 'shoes'];
+export const TYPES = ['top', 'bottom', 'dress', 'outerwear', 'shoes', 'accessory'];
 
 export const outfitKey = (items) => items.map((i) => i.id).sort().join('|');
 
@@ -34,7 +34,7 @@ function colourPenalty(items) {
   return p + Math.max(0, patterned - 1) * 3;
 }
 
-const RECENT = { top: 4, dress: 4, bottom: 4, shoes: 0.5, outerwear: 3 };
+const RECENT = { top: 4, dress: 4, bottom: 4, shoes: 0.5, outerwear: 3, accessory: 0 };
 
 // Which warmth (1 light, 2 medium, 3 warm) suits the day.
 export const wantedWarmth = (high) => (high >= 22 ? 1 : high >= 12 ? 2 : 3);

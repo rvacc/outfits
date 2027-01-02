@@ -27,7 +27,7 @@ const ITEM = {
   additionalProperties: false,
   required: ['type', 'name', 'color', 'neutral', 'pattern', 'warmth', 'dressiness', 'box'],
   properties: {
-    type: { type: 'string', enum: ['top', 'bottom', 'dress', 'outerwear', 'shoes'] },
+    type: { type: 'string', enum: ['top', 'bottom', 'dress', 'outerwear', 'shoes', 'accessory'] },
     name: { type: 'string' },
     color: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
     neutral: { type: 'boolean' },
@@ -49,7 +49,7 @@ export async function labelPhoto(key, img) {
   const res = await call('responses', key, {
     model: LABEL_MODEL,
     input: [{ role: 'user', content: [
-      { type: 'input_text', text: 'List the clothing in this photo for a wardrobe app. If it shows one item, or a person wearing an outfit to show off one item, return just that item. If it shows several separate items, such as a drawer, shelf, pile or rail, return each one you can clearly tell apart, up to 20. A pair of shoes is one item. Leave out anything that is not clothing or shoes. box: the edges of the item in the photo, from 0 to 1000 across (left, right) and down (top, bottom). name: 2 to 4 plain words, such as "Navy wool sweater"; include "skirt" or "shorts" when it is one. color: the main colour as hex. neutral: true if the colour goes with almost anything (black, white, grey, navy, denim, beige, camel, brown). pattern: true if it has a visible print, stripe or check. warmth: 1 light, 2 medium, 3 warm. dressiness: 1 casual, 2 smart, 3 dressy. Jumpsuits count as dress.' },
+      { type: 'input_text', text: 'List the clothing in this photo for a wardrobe app. If it shows one item, or a person wearing an outfit to show off one item, return just that item. If it shows several separate items, such as a drawer, shelf, pile or rail, return each one you can clearly tell apart, up to 20. A pair of shoes or earrings is one item. Belts, bags, scarves, hats and jewelry are accessories. Leave out anything else. box: the edges of the item in the photo, from 0 to 1000 across (left, right) and down (top, bottom). name: 2 to 4 plain words, such as "Navy wool sweater"; include "skirt" or "shorts" when it is one. color: the main colour as hex. neutral: true if the colour goes with almost anything (black, white, grey, navy, denim, beige, camel, brown). pattern: true if it has a visible print, stripe or check. warmth: 1 light, 2 medium, 3 warm. dressiness: 1 casual, 2 smart, 3 dressy. Jumpsuits count as dress.' },
       { type: 'input_image', image_url: img, detail: 'auto' },
     ] }],
     text: { format: { type: 'json_schema', name: 'clothing', strict: true, schema: LABELS } },
@@ -64,7 +64,7 @@ export const outfitPrompt = (outfit) =>
   outfit.map((i, n) => `Photo ${n + 1}: ${i.name} (${i.type}).`).join(' ') +
   " Match each item's colour, print, fabric, neckline and length. Some items may be folded or have other clothes beside them: show the named item unfolded and worn, and ignore the rest. Use only the clothing from the photos, not any people or backgrounds in them. " +
   (outfit.some((i) => i.type === 'shoes') ? '' : 'Add plain simple shoes. ') +
-  'Do not add other clothing or accessories. Plain light grey background, standing, facing the camera, head to shoes visible.';
+  'Do not add anything else to the outfit. Plain light grey background, standing, facing the camera, head to shoes visible.';
 
 const blob = async (url) => (await fetch(url)).blob();
 
